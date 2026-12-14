@@ -5,6 +5,18 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-14
+
+### Security
+
+- The package now needs `guzzlehttp/guzzle` 7.17.4 or later and `guzzlehttp/psr7` 2.13.4 or later. Older releases
+  have published advisories: a malformed bracketed host or proxy URL could bypass host checks or the configured proxy,
+  and response header lines could be misread.
+
+### Changed
+
+- CI also runs on PHP 8.5 (Laravel 12 and 13).
+
 ## [1.0.2] - 2026-10-27
 
 ### Fixed
@@ -96,7 +108,8 @@ First release.
 - `Fawaterk::fake()` is refused when `FAWATERK_ENV=live` or `APP_ENV=production`, and `markFulfilled()` refuses a
   payment with a blocking flag, like `fulfilOnce()`.
 
-[Unreleased]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/BiztechEG/laravel-fawaterk/releases/tag/v1.0.0

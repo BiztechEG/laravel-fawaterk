@@ -24,7 +24,7 @@ that check:
 
 ## Requirements
 
-- PHP 8.2+
+- PHP 8.2+ (tested on 8.2 to 8.5)
 - Laravel 9.52+, 10, 11, 12 or 13. Laravel 9, 10 and 11 no longer get security fixes from Laravel, and recent
   Composer versions refuse to install releases with open advisories; prefer Laravel 12 or 13
 - A cache store whose locks work across processes: redis, database, memcached or dynamodb (file on a single server)
