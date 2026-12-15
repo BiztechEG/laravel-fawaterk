@@ -19,6 +19,7 @@ use BiztechEG\Fawaterk\Webhooks\WebhookEvent;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Routing\RouteCollection;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -239,13 +240,63 @@ class CommandsTest extends LedgerTestCase
         // The key was changed to a wrong one: the old rows still passed, today's webhooks do not.
         $this->webhookEvent(['created_at' => Carbon::now()->subDays(2)]);
         $this->postJson('/fawaterk/webhooks/paid_json', SignedWebhook::paid('kd7rwmxqoltbv3ezsa')->signedWith('not-the-vendor-key')->toArray())->assertStatus(401);
+        $this->postJson('/fawaterk/webhooks/paid_json', SignedWebhook::paid('p3nq8vzrtk', 1002)->signedWith('not-the-vendor-key')->toArray())->assertStatus(401);
 
         [$code, $output] = $this->doctor();
 
         $this->assertSame(0, $code, $output);
-        $this->assertSame(1, (int) Cache::store('locking')->get(WebhookController::badSignatureCountKey('default', 'staging')));
-        $this->assertStringContainsString('WARN  1 webhook(s) today had a signature that does not match FAWATERK_VENDOR_API_KEY', $output);
+        $this->assertSame(2, (int) Cache::store('locking')->get(WebhookController::badSignatureCountKey('default', 'staging')));
+        $this->assertStringContainsString('WARN  2 webhook(s) today had a signature that does not match FAWATERK_VENDOR_API_KEY', $output);
         $this->assertStringNotContainsString('passed its signature check', $output);
+    }
+
+    public function test_yesterdays_bad_signatures_do_not_warn_today_by_the_app_clock(): void
+    {
+        $timezone = date_default_timezone_get();
+        date_default_timezone_set('Africa/Cairo');
+        // 23:50 and 00:10 in Cairo are the same day in UTC (21:50 and 22:10).
+        Carbon::setTestNow(Carbon::parse('2026-12-15 23:50:00'));
+
+        try {
+            $this->webhookEvent(['created_at' => Carbon::now()->subDays(2)]);
+            $this->postJson('/fawaterk/webhooks/paid_json', SignedWebhook::paid('kd7rwmxqoltbv3ezsa')->signedWith('not-the-vendor-key')->toArray())->assertStatus(401);
+
+            [, $output] = $this->doctor();
+            $this->assertStringContainsString('WARN  1 webhook(s) today had a signature that does not match FAWATERK_VENDOR_API_KEY', $output);
+
+            Carbon::setTestNow(Carbon::parse('2026-12-16 00:10:00'));
+            $this->heartbeat(Carbon::now());
+            [$code, $output] = $this->doctor();
+
+            $this->assertSame(0, $code, $output);
+            $this->assertStringNotContainsString('does not match FAWATERK_VENDOR_API_KEY', $output);
+            $this->assertStringContainsString('Vendor API key: the last webhook that passed its signature check came at 2026-12-13 23:50', $output);
+        } finally {
+            Carbon::setTestNow();
+            date_default_timezone_set($timezone);
+        }
+    }
+
+    public function test_a_webhook_with_bad_fields_or_a_bad_hash_is_junk_not_a_wrong_vendor_api_key(): void
+    {
+        $valid = SignedWebhook::paid('kd7rwmxqoltbv3ezsa')->toArray();
+        $junk = [
+            'a signed field missing' => Arr::except($valid, 'transaction_key'),
+            'a signed field badly formed' => array_merge($valid, ['transaction_id' => '10a1']),
+            'no hash' => Arr::except($valid, 'transactionHashKey'),
+            'a hash that is not hex' => array_merge($valid, ['transactionHashKey' => str_repeat('z', 64)]),
+            'a hash too short' => array_merge($valid, ['transactionHashKey' => substr($valid['transactionHashKey'], 1)]),
+        ];
+
+        foreach ($junk as $case => $body) {
+            $this->postJson('/fawaterk/webhooks/paid_json', $body)->assertStatus(401);
+            $this->assertSame(0, (int) Cache::store('locking')->get(WebhookController::badSignatureCountKey('default', 'staging'), 0), $case);
+        }
+
+        $this->assertSame(5, (int) Cache::store('locking')->get(WebhookController::rejectedCountKey('default', 'staging')));
+
+        [, $output] = $this->doctor();
+        $this->assertStringNotContainsString('does not match FAWATERK_VENDOR_API_KEY', $output);
     }
 
     public function test_malformed_webhooks_and_the_probe_are_no_sign_of_a_wrong_vendor_api_key(): void
