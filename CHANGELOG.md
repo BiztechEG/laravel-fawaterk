@@ -5,6 +5,17 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-15
+
+### Fixed
+
+- `fawaterk:doctor` no longer calls Fawaterk's API v2, which Fawaterk ends on 1 January 2027. It checked the vendor API
+  key with `GET /api/v2/getPaymentmethods`; once that route is gone, it would have reported a sound key as refused.
+  API v3 has no call that accepts the vendor key (it only signs webhooks), so the doctor now reads it from the
+  webhooks themselves: it shows when the last webhook passed its signature check, and warns when a well-formed webhook
+  arrived today with a signature that does not match the key. Those are counted apart from junk and from the doctor's
+  own `--probe`. The rest of the package already used API v3 only.
+
 ## [1.0.3] - 2026-12-14
 
 ### Security
@@ -108,7 +119,8 @@ First release.
 - `Fawaterk::fake()` is refused when `FAWATERK_ENV=live` or `APP_ENV=production`, and `markFulfilled()` refuses a
   payment with a blocking flag, like `fulfilOnce()`.
 
-[Unreleased]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/BiztechEG/laravel-fawaterk/compare/v1.0.0...v1.0.1

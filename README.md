@@ -333,7 +333,7 @@ same amount that is not listed yet, and a replay can mean someone holds a signed
 | Command | What it does |
 |---|---|
 | `fawaterk:install` | publishes the config and the migration, and prints the `.env` keys, routes and schedule. `--force` overwrites an existing `config/fawaterk.php`; `--no-doctor` skips the doctor at the end |
-| `fawaterk:doctor` | checks the config, routes, cache locks and tables, a `PaymentPaid` listener, the reconcile heartbeat, today's rejected webhooks, what the anomaly mail reported and (unless `--offline`) the account's methods and commission. `--probe` also POSTs to your webhook URLs, which must answer 401. Exits 1 on any failure (warnings do not); secrets are never printed |
+| `fawaterk:doctor` | checks the config, routes, cache locks and tables, a `PaymentPaid` listener, the reconcile heartbeat, today's rejected webhooks, the vendor key (from the webhooks: the last one that passed its signature check, and today's bad signatures), what the anomaly mail reported and (unless `--offline`) the account's methods and commission. `--probe` also POSTs to your webhook URLs, which must answer 401. Exits 1 on any failure (warnings do not); secrets are never printed |
 | `fawaterk:reconcile` | the scheduled safety net (see above). `--limit=100` caps the rows handled per section in one run |
 | `fawaterk:simulate {paid\|failed\|cancel\|refund} {payment}` | runs a webhook in-process against the fake; refused on live and in production. `--amount=50.00` sets a refund's amount (default: the paid amount); `--force` does not ask first |
 

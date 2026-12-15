@@ -12,11 +12,11 @@ use BiztechEG\Fawaterk\Ledger\Flag;
 use BiztechEG\Fawaterk\Ledger\Ledger;
 use BiztechEG\Fawaterk\Ledger\PaymentStatus;
 use BiztechEG\Fawaterk\Reconcile\Reconciler;
+use BiztechEG\Fawaterk\Testing\SignedWebhook;
 use BiztechEG\Fawaterk\Tests\Fixtures\RealClient;
 use BiztechEG\Fawaterk\Tests\LedgerTestCase;
 use BiztechEG\Fawaterk\Webhooks\WebhookEvent;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Routing\RouteCollection;
 use Illuminate\Support\Carbon;
@@ -192,8 +192,9 @@ class CommandsTest extends LedgerTestCase
         $this->assertStringContainsString('Method [card] → Visa-Mastercard #2: a link (card-preselected)', $output);
     }
 
-    public function test_the_vendor_api_key_is_checked_with_fawaterk(): void
+    public function test_the_doctor_never_calls_fawaterk_api_v2(): void
     {
+        // Fawaterk ends API v2 on 1 January 2027; v3 has no call that accepts the vendor API key.
         $this->app->instance(FawaterkClient::class, new RealClient($this->fake));
         $seen = [];
         $this->fakeFawaterkHttp(function ($request) use (&$seen) {
@@ -207,47 +208,72 @@ class CommandsTest extends LedgerTestCase
         [$code, $output] = $this->doctor(online: true);
 
         $this->assertSame(0, $code, $output);
-        $this->assertStringContainsString('Vendor API key: accepted', $output);
-        $check = collect($seen)->first(fn ($request) => str_contains($request->url(), '/api/v2/getPaymentmethods'));
-        $this->assertNotNull($check);
-        $this->assertSame('GET', $check->method());
-        $this->assertSame(['Bearer doctor-vendor-key-value'], $check->header('Authorization'));
+        $this->assertNotSame([], $seen);
+
+        foreach ($seen as $request) {
+            $this->assertStringNotContainsString('/api/v2/', $request->url());
+            $this->assertNotSame(['Bearer doctor-vendor-key-value'], $request->header('Authorization'));
+        }
+
         $this->assertStringNotContainsString('doctor-vendor-key-value', $output);
     }
 
-    public function test_a_vendor_api_key_fawaterk_refuses_fails_the_doctor(): void
+    public function test_an_accepted_signed_webhook_confirms_the_vendor_api_key(): void
     {
-        // Fawaterk's answer to a wrong key: the same as to a made-up one.
-        $this->app->instance(FawaterkClient::class, new RealClient($this->fake));
-        $this->fakeFawaterkHttp(fn ($request) => str_ends_with($request->url(), '/oauth/token')
-            ? Factory::response(['token_type' => 'Bearer', 'expires_in' => 31536000, 'access_token' => 'tok-1'])
-            : Factory::response(['status' => 'error', 'message' => ['token' => ['Invalid Token or inactive vendor.']]], 400));
+        Carbon::setTestNow('2026-12-15 10:00:00');
+        $this->heartbeat(Carbon::now());
+        $this->webhookEvent(['outcome' => 'accepted', 'type' => 'paid', 'created_at' => Carbon::now()->subDays(3)]);
+        $this->webhookEvent(['outcome' => 'duplicate', 'type' => 'cancel', 'created_at' => Carbon::now()->subHour()]);
+        // Another environment or account says nothing about this key.
+        $this->webhookEvent(['environment' => 'live', 'created_at' => Carbon::now()]);
+        $this->webhookEvent(['account' => 'other', 'created_at' => Carbon::now()]);
 
-        [$code, $output] = $this->doctor(online: true);
+        [$code, $output] = $this->doctor();
 
-        $this->assertSame(1, $code);
-        $this->assertStringContainsString('Fawaterk refused FAWATERK_VENDOR_API_KEY: every webhook would be refused as bad_signature', $output);
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString('Vendor API key: the last webhook that passed its signature check came at 2026-12-15 09:00 (cancel)', $output);
     }
 
-    public function test_a_vendor_api_key_check_that_cannot_decide_only_warns(): void
+    public function test_a_bad_signature_today_warns_about_the_vendor_api_key_even_after_an_accepted_webhook(): void
     {
-        $this->app->instance(FawaterkClient::class, new RealClient($this->fake));
-        $answers = [
-            fn () => throw new ConnectionException('down'),
-            fn () => Factory::response(['status' => 'error', 'message' => ['content-type' => ['The content-type field is required.']]], 400),
-            fn () => Factory::response('<html>Bad gateway</html>', 502),
-        ];
+        // The key was changed to a wrong one: the old rows still passed, today's webhooks do not.
+        $this->webhookEvent(['created_at' => Carbon::now()->subDays(2)]);
+        $this->postJson('/fawaterk/webhooks/paid_json', SignedWebhook::paid('kd7rwmxqoltbv3ezsa')->signedWith('not-the-vendor-key')->toArray())->assertStatus(401);
 
-        foreach ($answers as $answer) {
-            $this->fakeFawaterkHttp(fn ($request) => str_ends_with($request->url(), '/oauth/token')
-                ? Factory::response(['token_type' => 'Bearer', 'expires_in' => 31536000, 'access_token' => 'tok-1'])
-                : $answer());
+        [$code, $output] = $this->doctor();
 
-            [$code, $output] = $this->doctor(online: true);
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(1, (int) Cache::store('locking')->get(WebhookController::badSignatureCountKey('default', 'staging')));
+        $this->assertStringContainsString('WARN  1 webhook(s) today had a signature that does not match FAWATERK_VENDOR_API_KEY', $output);
+        $this->assertStringNotContainsString('passed its signature check', $output);
+    }
 
-            $this->assertSame(0, $code, $output);
-            $this->assertStringContainsString('The vendor API key could not be checked', $output);
+    public function test_malformed_webhooks_and_the_probe_are_no_sign_of_a_wrong_vendor_api_key(): void
+    {
+        // A scanner's junk, and the doctor's own --probe (it POSTs [] to every webhook URL).
+        $this->call('POST', '/fawaterk/webhooks/paid_json', [], [], [], ['CONTENT_TYPE' => 'application/json'], '{}')->assertStatus(401);
+
+        foreach (['paid_json', 'failed_json', 'cancel_json', 'refund_json'] as $url) {
+            $this->call('POST', '/fawaterk/webhooks/'.$url, [], [], [], ['CONTENT_TYPE' => 'application/json'], '[]')->assertStatus(401);
         }
+
+        $this->assertSame(5, (int) Cache::store('locking')->get(WebhookController::rejectedCountKey('default', 'staging')));
+
+        [$code, $output] = $this->doctor();
+
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(0, (int) Cache::store('locking')->get(WebhookController::badSignatureCountKey('default', 'staging'), 0));
+        $this->assertStringContainsString('Vendor API key: no signed webhook received yet; the first one confirms it', $output);
+        $this->assertStringNotContainsString('does not match FAWATERK_VENDOR_API_KEY', $output);
+    }
+
+    public function test_no_webhook_yet_is_only_a_note(): void
+    {
+        [$code, $output] = $this->doctor();
+
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString('Vendor API key: no signed webhook received yet; the first one confirms it', $output);
+        $this->assertStringNotContainsString('does not match FAWATERK_VENDOR_API_KEY', $output);
     }
 
     public function test_a_code_method_in_link_mode_fails(): void
@@ -505,5 +531,16 @@ class CommandsTest extends LedgerTestCase
         ], $attributes))->save();
 
         return $payment;
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function webhookEvent(array $attributes = []): WebhookEvent
+    {
+        return WebhookEvent::query()->create($attributes + [
+            'account' => 'default', 'environment' => 'staging', 'type' => 'paid', 'outcome' => 'accepted',
+            'intent_key' => null, 'dedupe_key' => 'paid:'.Str::random(8), 'created_at' => Carbon::now(),
+        ]);
     }
 }

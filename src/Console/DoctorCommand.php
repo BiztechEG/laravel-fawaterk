@@ -363,6 +363,7 @@ final class DoctorCommand extends Command
         try {
             $beat = $cache->get($this->laravel->make(Reconciler::class)->heartbeatKey());
             $rejected = (int) $cache->get(WebhookController::rejectedCountKey($credentials->account, $credentials->environment->value), 0);
+            $badSignatures = (int) $cache->get(WebhookController::badSignatureCountKey($credentials->account, $credentials->environment->value), 0);
         } catch (Throwable $e) {
             $this->failure('The cache cannot be read: '.$e->getMessage());
 
@@ -383,7 +384,37 @@ final class DoctorCommand extends Command
             : $this->pass("Rejected webhooks today: {$rejected}");
 
         if ($tables) {
+            $this->vendorKey($credentials, $badSignatures);
             $this->ledger($credentials);
+        }
+    }
+
+    /**
+     * The vendor API key signs every webhook, and Fawaterk's API v3 has no call that accepts it (v2 ends on
+     * 1 January 2027), so only webhooks can tell: every row of the webhook log passed its signature check, and a
+     * well-formed webhook whose signature does not match is counted apart from junk. fawaterk:simulate signs with the
+     * configured key, so its rows prove only that the key is set.
+     */
+    private function vendorKey(Credentials $credentials, int $badSignatures): void
+    {
+        if ($badSignatures > 0) {
+            $this->warning("{$badSignatures} webhook(s) today had a signature that does not match FAWATERK_VENDOR_API_KEY: if Fawaterk sent them, the key is wrong (copy the API key from the integration page of the dashboard; it is not the OAuth client); if not, someone is forging webhooks.");
+
+            return;
+        }
+
+        $last = WebhookEvent::query()
+            ->where('account', $credentials->account)
+            ->where('environment', $credentials->environment->value)
+            ->whereNotNull('created_at')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->first();
+
+        if ($last !== null) {
+            $this->pass('Vendor API key: the last webhook that passed its signature check came at '.$last->created_at?->format('Y-m-d H:i')." ({$last->type})");
+        } else {
+            $this->line('  Vendor API key: no signed webhook received yet; the first one confirms it.');
         }
     }
 
@@ -551,8 +582,6 @@ final class DoctorCommand extends Command
 
                 return;
             }
-
-            $this->vendorKey($credentials);
         }
 
         try {
@@ -586,38 +615,6 @@ final class DoctorCommand extends Command
         }
 
         $this->configuredMethods();
-    }
-
-    /**
-     * The vendor API key signs every webhook, and nothing else here calls Fawaterk with it, so a wrong key only shows
-     * when every webhook is refused as bad_signature. Fawaterk's read-only v2 method list accepts or refuses it.
-     */
-    private function vendorKey(Credentials $credentials): void
-    {
-        /** @var Factory $http */
-        $http = $this->laravel->make('fawaterk.http');
-
-        try {
-            $response = $http->withoutRedirecting()
-                ->acceptJson()
-                ->asJson()
-                ->withToken($credentials->vendorApiKey())
-                ->timeout(10)
-                ->connectTimeout(min($credentials->connectTimeout, 10))
-                ->get($credentials->url('/api/v2/getPaymentmethods'));
-        } catch (Throwable) {
-            $this->warning('The vendor API key could not be checked: Fawaterk could not be reached.');
-
-            return;
-        }
-
-        if ($response->successful() && $response->json('status') === 'success') {
-            $this->pass('Vendor API key: accepted (it signs the webhooks)');
-        } elseif (in_array($response->status(), [401, 403], true) || $response->json('message.token') !== null) {
-            $this->failure('Fawaterk refused FAWATERK_VENDOR_API_KEY: every webhook would be refused as bad_signature. Copy the API key from the integration page of the dashboard; it is not the OAuth client.');
-        } else {
-            $this->warning("The vendor API key could not be checked: Fawaterk answered {$response->status()}.");
-        }
     }
 
     private function configuredMethods(): void

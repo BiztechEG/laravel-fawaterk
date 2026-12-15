@@ -49,6 +49,16 @@ final class WebhookController
         return "fawaterk:{$account}:{$environment}:webhooks:rejected:".($day ?? Carbon::now()->format('Y-m-d'));
     }
 
+    /**
+     * The cache key holding one day's count of webhooks whose signed fields were well formed but whose signature did
+     * not match: a wrong vendor API key, or a forgery (read by fawaterk:doctor). Junk and the doctor's probe are not
+     * counted here.
+     */
+    public static function badSignatureCountKey(string $account, string $environment, ?string $day = null): string
+    {
+        return "fawaterk:{$account}:{$environment}:webhooks:bad_signature:".($day ?? Carbon::now()->format('Y-m-d'));
+    }
+
     public function __invoke(Request $request, string $type, ?string $account = null): Response
     {
         $webhookType = WebhookType::fromSegment($type);
@@ -127,9 +137,17 @@ final class WebhookController
     private function reject(WebhookType $type, string $account, Outcome $outcome): Response
     {
         try {
-            $key = self::rejectedCountKey($account, $this->accounts->get($account)->environment->value);
-            $this->cache->add($key, 0, 172800);
-            $this->cache->increment($key);
+            $environment = $this->accounts->get($account)->environment->value;
+            $keys = [self::rejectedCountKey($account, $environment)];
+
+            if ($outcome->outcome === InvalidWebhookException::BAD_SIGNATURE) {
+                $keys[] = self::badSignatureCountKey($account, $environment);
+            }
+
+            foreach ($keys as $key) {
+                $this->cache->add($key, 0, 172800);
+                $this->cache->increment($key);
+            }
         } catch (Throwable $e) {
             report($e);
         }
